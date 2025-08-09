@@ -6,6 +6,12 @@
 (define-constant err-already-voted (err u104))
 (define-constant err-voting-ended (err u105))
 
+(define-constant badge-first-alert u1)
+(define-constant badge-veteran-reporter u2)
+(define-constant badge-generous-contributor u3)
+(define-constant badge-active-voter u4)
+(define-constant badge-proposal-creator u5)
+
 (define-data-var proposal-counter uint u0)
 (define-data-var alert-counter uint u0)
 (define-data-var min-proposal-amount uint u1000000)
@@ -164,3 +170,90 @@
 
 (define-read-only (has-voted (proposal-id uint) (voter principal))
   (is-some (map-get? member-votes {proposal-id: proposal-id, voter: voter})))
+
+
+(define-map member-badges
+  {member: principal, badge-id: uint}
+  {earned-at: uint, criteria-met: uint}
+)
+
+(define-map badge-definitions
+  uint
+  {name: (string-ascii 50), description: (string-ascii 200), criteria: uint}
+)
+
+(define-data-var badge-initialized bool false)
+
+(define-private (initialize-badges)
+  (begin
+    (map-set badge-definitions badge-first-alert 
+      {name: "First Responder", description: "Submitted your first security alert", criteria: u1})
+    (map-set badge-definitions badge-veteran-reporter 
+      {name: "Vigilant Guardian", description: "Submitted 10 security alerts", criteria: u10})
+    (map-set badge-definitions badge-generous-contributor 
+      {name: "Community Pillar", description: "Contributed 5M microSTX", criteria: u5000000})
+    (map-set badge-definitions badge-active-voter 
+      {name: "Democratic Voice", description: "Voted on 5 proposals", criteria: u5})
+    (map-set badge-definitions badge-proposal-creator 
+      {name: "Solution Architect", description: "Created your first proposal", criteria: u1})
+    (var-set badge-initialized true)))
+
+(define-private (check-and-award-badge (member principal) (badge-id uint) (current-count uint))
+  (let ((badge-def (unwrap! (map-get? badge-definitions badge-id) false))
+        (badge-key {member: member, badge-id: badge-id}))
+    (if (and (>= current-count (get criteria badge-def))
+             (is-none (map-get? member-badges badge-key)))
+      (begin
+        (map-set member-badges badge-key 
+          {earned-at: stacks-block-height, criteria-met: current-count})
+        true)
+      false)))
+
+(define-private (count-member-alerts (member principal))
+  (let ((total-alerts (var-get alert-counter)))
+    (fold check-alert-reporter (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10) u0)))
+
+(define-private (check-alert-reporter (alert-id uint) (count uint))
+  (match (map-get? security-alerts alert-id)
+    alert-data (if (is-eq (get reporter alert-data) tx-sender) (+ count u1) count)
+    count))
+
+(define-private (count-member-votes (member principal))
+  (let ((total-proposals (var-get proposal-counter)))
+    (fold check-vote-participation (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10) u0)))
+
+(define-private (check-vote-participation (proposal-id uint) (count uint))
+  (if (is-some (map-get? member-votes {proposal-id: proposal-id, voter: tx-sender}))
+    (+ count u1) 
+    count))
+
+(define-private (count-member-proposals (member principal))
+  (let ((total-proposals (var-get proposal-counter)))
+    (fold check-proposal-creator (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10) u0)))
+
+(define-private (check-proposal-creator (proposal-id uint) (count uint))
+  (match (map-get? proposals proposal-id)
+    proposal-data (if (is-eq (get creator proposal-data) tx-sender) (+ count u1) count)
+    count))
+
+(define-public (trigger-badge-check (member principal))
+  (let ((member-data (unwrap! (map-get? dao-members member) err-unauthorized)))
+    (if (not (var-get badge-initialized)) (initialize-badges) true)
+    (check-and-award-badge member badge-first-alert (count-member-alerts member))
+    (check-and-award-badge member badge-veteran-reporter (count-member-alerts member))
+    (check-and-award-badge member badge-generous-contributor (get contribution member-data))
+    (check-and-award-badge member badge-active-voter (count-member-votes member))
+    (check-and-award-badge member badge-proposal-creator (count-member-proposals member))
+    (ok true)))
+
+(define-read-only (get-member-badges (member principal))
+  (let ((badges (list 
+    (map-get? member-badges {member: member, badge-id: badge-first-alert})
+    (map-get? member-badges {member: member, badge-id: badge-veteran-reporter})
+    (map-get? member-badges {member: member, badge-id: badge-generous-contributor})
+    (map-get? member-badges {member: member, badge-id: badge-active-voter})
+    (map-get? member-badges {member: member, badge-id: badge-proposal-creator}))))
+    badges))
+
+(define-read-only (get-badge-definition (badge-id uint))
+  (map-get? badge-definitions badge-id))
