@@ -12,6 +12,12 @@
 (define-constant badge-active-voter u4)
 (define-constant badge-proposal-creator u5)
 
+(define-data-var base-proposal-fee uint u100000)
+(define-data-var fee-adjustment-factor uint u50)
+(define-data-var treasury-threshold-low uint u10000000)
+(define-data-var treasury-threshold-high uint u50000000)
+(define-data-var success-rate-threshold uint u60)
+
 (define-data-var proposal-counter uint u0)
 (define-data-var alert-counter uint u0)
 (define-data-var min-proposal-amount uint u1000000)
@@ -257,3 +263,86 @@
 
 (define-read-only (get-badge-definition (badge-id uint))
   (map-get? badge-definitions badge-id))
+
+
+(define-map proposal-outcomes
+  uint
+  {successful: bool, total-votes: uint}
+)
+
+(define-private (calculate-dynamic-fee)
+  (let ((treasury-balance (stx-get-balance (as-contract tx-sender)))
+        (base-fee (var-get base-proposal-fee))
+        (adjustment (var-get fee-adjustment-factor))
+        (success-rate (calculate-success-rate))
+        (treasury-factor (calculate-treasury-factor treasury-balance))
+        (success-factor (calculate-success-factor success-rate)))
+    (+ base-fee (* adjustment (+ treasury-factor success-factor)))))
+
+(define-private (calculate-treasury-factor (balance uint))
+  (if (< balance (var-get treasury-threshold-low))
+    u3
+    (if (> balance (var-get treasury-threshold-high))
+      u0
+      u1)))
+
+(define-private (calculate-success-factor (rate uint))
+  (if (< rate (var-get success-rate-threshold))
+    u2
+    u0))
+
+(define-private (calculate-success-rate)
+  (let ((total-proposals (var-get proposal-counter)))
+    (if (is-eq total-proposals u0)
+      u100
+      (/ (* (count-successful-proposals) u100) total-proposals))))
+
+(define-private (count-successful-proposals)
+  (fold count-successful (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10) u0))
+
+(define-private (count-successful (proposal-id uint) (count uint))
+  (match (map-get? proposal-outcomes proposal-id)
+    outcome (if (get successful outcome) (+ count u1) count)
+    count))
+
+(define-public (create-proposal-with-fee (title (string-ascii 100))
+                                        (description (string-ascii 500))
+                                        (amount uint)
+                                        (alert-id uint))
+  (let ((proposal-id (+ (var-get proposal-counter) u1))
+        (voting-period u144)
+        (dynamic-fee (calculate-dynamic-fee)))
+    (asserts! (is-some (map-get? dao-members tx-sender)) err-unauthorized)
+    (asserts! (>= amount (var-get min-proposal-amount)) err-insufficient-funds)
+    (asserts! (is-some (map-get? security-alerts alert-id)) err-not-found)
+    (try! (stx-transfer? dynamic-fee tx-sender (as-contract tx-sender)))
+    (map-set proposals proposal-id {
+      creator: tx-sender,
+      title: title,
+      description: description,
+      amount: amount,
+      votes-for: u0,
+      votes-against: u0,
+      created-at: stacks-block-height,
+      voting-ends: (+ stacks-block-height voting-period),
+      executed: false,
+      alert-id: alert-id
+    })
+    (var-set proposal-counter proposal-id)
+    (ok proposal-id)))
+
+(define-public (finalize-proposal-outcome (proposal-id uint))
+  (let ((proposal (unwrap! (map-get? proposals proposal-id) err-not-found)))
+    (asserts! (>= stacks-block-height (get voting-ends proposal)) err-voting-ended)
+    (asserts! (not (is-some (map-get? proposal-outcomes proposal-id))) err-already-voted)
+    (map-set proposal-outcomes proposal-id {
+      successful: (> (get votes-for proposal) (get votes-against proposal)),
+      total-votes: (+ (get votes-for proposal) (get votes-against proposal))
+    })
+    (ok true)))
+
+(define-read-only (get-current-proposal-fee)
+  (calculate-dynamic-fee))
+
+(define-read-only (get-proposal-success-rate)
+  (calculate-success-rate))
