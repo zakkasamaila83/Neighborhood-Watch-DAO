@@ -346,3 +346,71 @@
 
 (define-read-only (get-proposal-success-rate)
   (calculate-success-rate))
+
+
+(define-map vote-delegations
+  principal
+  {delegate-to: principal, delegated-at: uint, active: bool}
+)
+
+(define-map delegation-count
+  principal
+  uint
+)
+
+(define-public (delegate-voting-power (delegate-to principal))
+  (let ((member (unwrap! (map-get? dao-members tx-sender) err-unauthorized))
+        (delegate-member (unwrap! (map-get? dao-members delegate-to) err-not-found)))
+    (asserts! (not (is-eq tx-sender delegate-to)) err-unauthorized)
+    (asserts! (is-none (get-active-delegate delegate-to)) err-unauthorized)
+    (map-set vote-delegations tx-sender {
+      delegate-to: delegate-to,
+      delegated-at: stacks-block-height,
+      active: true
+    })
+    (map-set delegation-count delegate-to 
+      (+ (default-to u0 (map-get? delegation-count delegate-to)) u1))
+    (ok true)))
+
+(define-public (revoke-delegation)
+  (let ((delegation (unwrap! (map-get? vote-delegations tx-sender) err-not-found)))
+    (asserts! (get active delegation) err-unauthorized)
+    (map-set vote-delegations tx-sender (merge delegation {active: false}))
+    (map-set delegation-count (get delegate-to delegation)
+      (- (default-to u0 (map-get? delegation-count (get delegate-to delegation))) u1))
+    (ok true)))
+
+(define-public (vote-with-delegation (proposal-id uint) (vote-for bool))
+  (let ((proposal (unwrap! (map-get? proposals proposal-id) err-not-found))
+        (member (unwrap! (map-get? dao-members tx-sender) err-unauthorized))
+        (vote-key {proposal-id: proposal-id, voter: tx-sender})
+        (voting-power (get-voting-power tx-sender)))
+    (asserts! (is-none (map-get? member-votes vote-key)) err-already-voted)
+    (asserts! (< stacks-block-height (get voting-ends proposal)) err-voting-ended)
+    (asserts! (is-none (get-active-delegate tx-sender)) err-unauthorized)
+    (map-set member-votes vote-key true)
+    (if vote-for
+      (map-set proposals proposal-id
+        (merge proposal {votes-for: (+ (get votes-for proposal) voting-power)}))
+      (map-set proposals proposal-id
+        (merge proposal {votes-against: (+ (get votes-against proposal) voting-power)})))
+    (ok voting-power)))
+
+(define-read-only (get-voting-power (member principal))
+  (+ u1 (default-to u0 (map-get? delegation-count member))))
+
+(define-read-only (get-active-delegate (member principal))
+  (match (map-get? vote-delegations member)
+    delegation (if (get active delegation) (some (get delegate-to delegation)) none)
+    none))
+
+(define-read-only (get-delegation-info (member principal))
+  (map-get? vote-delegations member))
+
+(define-read-only (get-delegator-count (delegate principal))
+  (default-to u0 (map-get? delegation-count delegate)))
+
+(define-read-only (is-delegating (member principal))
+  (match (map-get? vote-delegations member)
+    delegation (get active delegation)
+    false))
