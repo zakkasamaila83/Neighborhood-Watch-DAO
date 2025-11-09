@@ -414,3 +414,38 @@
   (match (map-get? vote-delegations member)
     delegation (get active delegation)
     false))
+
+
+(define-data-var alert-bounty-bps uint u500)
+
+(define-read-only (get-proposal-bounty (proposal-id uint))
+  (match (map-get? proposals proposal-id)
+    p (let ((bps (var-get alert-bounty-bps))
+            (amt (get amount p)))
+         (some (/ (* amt bps) u10000)))
+    none))
+
+(define-public (set-alert-bounty-bps (new-bps uint))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (asserts! (<= new-bps u10000) err-unauthorized)
+    (var-set alert-bounty-bps new-bps)
+    (ok true)))
+
+(define-public (execute-proposal-with-bounty (proposal-id uint))
+  (let ((proposal (unwrap! (map-get? proposals proposal-id) err-not-found)))
+    (asserts! (>= stacks-block-height (get voting-ends proposal)) err-voting-ended)
+    (asserts! (not (get executed proposal)) err-unauthorized)
+    (asserts! (> (get votes-for proposal) (get votes-against proposal)) err-unauthorized)
+    (let ((alert (unwrap! (map-get? security-alerts (get alert-id proposal)) err-not-found))
+          (amt (get amount proposal))
+          (bps (var-get alert-bounty-bps)))
+      (let ((bounty (/ (* amt bps) u10000))
+            (treasury (stx-get-balance (as-contract tx-sender))))
+        (asserts! (>= treasury (+ amt bounty)) err-insufficient-funds)
+        (map-set proposals proposal-id (merge proposal {executed: true}))
+        (try! (stx-transfer? amt (as-contract tx-sender) (get creator proposal)))
+        (and (> bounty u0)
+             (is-ok (stx-transfer? bounty (as-contract tx-sender) (get reporter alert))))
+        (ok true)))))
+        
